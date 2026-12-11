@@ -674,7 +674,8 @@ _ml_service_extension_create (ml_service_s * mls, JsonObject * object)
   ext->msg_thread = g_thread_new (thread_name, _ml_extension_msg_thread, mls);
 
   /* Wait until the message thread has been initialized. */
-  g_cond_wait (&mls->cond, &mls->lock);
+  while (!ext->running)
+    g_cond_wait (&mls->cond, &mls->lock);
   g_mutex_unlock (&mls->lock);
 
   return ML_ERROR_NONE;

@@ -15,6 +15,10 @@
 #include "ml-api-service-extension.h"
 #include "unittest_util.h"
 
+#if defined(__linux__)
+#include <gmodule.h>
+#endif
+
 #if defined(ENABLE_TENSORFLOW_LITE) || defined(ENABLE_TENSORFLOW2_LITE)
 #define TEST_REQUIRE_TFLITE(Case, Name) TEST (Case, Name)
 #define TEST_F_REQUIRE_TFLITE(Case, Name) TEST_F (Case, Name)
@@ -1490,6 +1494,187 @@ TEST_REQUIRE_TFLITE (MLServiceExtension, requestMaxBuffer_n)
   ml_tensors_info_destroy (info);
   ml_tensors_data_destroy (input);
 }
+
+#if defined(__linux__)
+/**
+ * @brief State of the hook that injects spurious wakeups into the start of the ml-service extension thread.
+ * The test executable defines g_thread_new, g_cond_wait and g_cond_signal, so every caller in this binary (the ml-service library, GStreamer, GIO) goes through these wrappers instead of GLib.
+ * They only pass the call to GLib unless a test has armed the hook and the call is on the cond of the extension thread being started.
+ */
+static struct {
+  gint armed; /* follow the next extension thread */
+  gpointer mls; /* ml-service handle whose extension thread is followed */
+  gint spurious; /* spurious wakeups left to inject */
+  gint injected;
+  gint signaled;
+  gint woke_after_signal; /* whether the last wait returned after the thread signaled */
+} wake_hook;
+
+/**
+ * @brief Get the GLib function the hook wraps.
+ */
+static gpointer
+_wake_hook_real (const gchar *name)
+{
+  static GModule *glib = g_module_open ("libglib-2.0.so.0", G_MODULE_BIND_LAZY);
+  gpointer symbol = NULL;
+
+  if (glib == NULL || !g_module_symbol (glib, name, &symbol))
+    g_error ("Cannot find %s in GLib: %s", name, g_module_error ());
+
+  return symbol;
+}
+
+/**
+ * @brief Reset the hook and follow the next ml-service extension thread.
+ */
+static void
+_wake_hook_arm (gint spurious)
+{
+  g_atomic_pointer_set (&wake_hook.mls, NULL);
+  g_atomic_int_set (&wake_hook.spurious, spurious);
+  g_atomic_int_set (&wake_hook.injected, 0);
+  g_atomic_int_set (&wake_hook.signaled, 0);
+  g_atomic_int_set (&wake_hook.woke_after_signal, 0);
+  g_atomic_int_set (&wake_hook.armed, 1);
+}
+
+/**
+ * @brief Stop following the ml-service handle, before it is released.
+ */
+static void
+_wake_hook_disarm (void)
+{
+  g_atomic_int_set (&wake_hook.armed, 0);
+  g_atomic_pointer_set (&wake_hook.mls, NULL);
+}
+
+/**
+ * @brief Get the condition the followed extension thread signals, or NULL.
+ */
+static GCond *
+_wake_hook_cond (void)
+{
+  ml_service_s *mls = (ml_service_s *) g_atomic_pointer_get (&wake_hook.mls);
+
+  return mls ? &mls->cond : NULL;
+}
+
+/**
+ * @brief Wrapper of g_thread_new() that records the handle of the ml-service extension thread.
+ */
+GThread *
+g_thread_new (const gchar *name, GThreadFunc func, gpointer data)
+{
+  static auto real = (GThread * (*) (const gchar *, GThreadFunc, gpointer))
+      _wake_hook_real ("g_thread_new");
+
+  if (g_atomic_int_get (&wake_hook.armed) && name && g_str_has_prefix (name, "ml-ext-msg-"))
+    g_atomic_pointer_set (&wake_hook.mls, data);
+
+  return real (name, func, data);
+}
+
+/**
+ * @brief Wrapper of g_cond_wait() that returns without waiting while spurious wakeups are left.
+ * POSIX and GLib allow such a return; the mutex is still held, as after a real wakeup.
+ */
+void
+g_cond_wait (GCond *cond, GMutex *mutex)
+{
+  static auto real = (void (*) (GCond *, GMutex *)) _wake_hook_real ("g_cond_wait");
+  gboolean followed = (cond != NULL && cond == _wake_hook_cond ());
+
+  if (followed && g_atomic_int_get (&wake_hook.spurious) > 0) {
+    g_atomic_int_add (&wake_hook.spurious, -1);
+    g_atomic_int_inc (&wake_hook.injected);
+  } else {
+    real (cond, mutex);
+  }
+
+  if (followed)
+    g_atomic_int_set (&wake_hook.woke_after_signal,
+        g_atomic_int_get (&wake_hook.signaled) > 0);
+}
+
+/**
+ * @brief Wrapper of g_cond_signal() that counts the signals of the ml-service extension thread.
+ */
+void
+g_cond_signal (GCond *cond)
+{
+  static auto real = (void (*) (GCond *)) _wake_hook_real ("g_cond_signal");
+
+  if (cond != NULL && cond == _wake_hook_cond ())
+    g_atomic_int_inc (&wake_hook.signaled);
+
+  real (cond);
+}
+
+/**
+ * @brief Creating ml-service extension must wait for the message thread even after spurious wakeups.
+ * Without the predicate, ml_service_new() returned before the thread set its running flag, and a destroy right after could hang in g_thread_join().
+ */
+TEST_REQUIRE_TFLITE (MLServiceExtension, createSpuriousWakeup)
+{
+  ml_service_h handle;
+  gint spurious, injected, signaled, woke_after_signal, i;
+  int status;
+
+  g_autofree gchar *config = get_config_path ("config_single_add.conf");
+
+  for (spurious = 1; spurious <= 3; spurious++) {
+    _wake_hook_arm (spurious);
+    status = ml_service_new (config, &handle);
+    EXPECT_EQ (status, ML_ERROR_NONE);
+    if (status != ML_ERROR_NONE) {
+      _wake_hook_disarm ();
+      break;
+    }
+
+    injected = g_atomic_int_get (&wake_hook.injected);
+    signaled = g_atomic_int_get (&wake_hook.signaled);
+    woke_after_signal = g_atomic_int_get (&wake_hook.woke_after_signal);
+    EXPECT_EQ (injected, spurious);
+    EXPECT_EQ (signaled, 1);
+    EXPECT_TRUE (woke_after_signal);
+
+    /* If the creation returned early, let the thread start so that destroy does not hang. */
+    for (i = 0; i < 500 && g_atomic_int_get (&wake_hook.signaled) == 0; i++)
+      g_usleep (10000U);
+
+    _wake_hook_disarm ();
+
+    status = ml_service_destroy (handle);
+    EXPECT_EQ (status, ML_ERROR_NONE);
+  }
+}
+
+/**
+ * @brief Creating ml-service extension with an invalid configuration fails before starting the message thread.
+ */
+TEST (MLServiceExtension, createInvalidConfigNoMsgThread_n)
+{
+  ml_service_h handle = NULL;
+  gpointer mls;
+  gint injected;
+  int status;
+
+  g_autofree gchar *config = get_config_path ("config_single_no_model.conf");
+
+  _wake_hook_arm (1);
+  status = ml_service_new (config, &handle);
+  mls = g_atomic_pointer_get (&wake_hook.mls);
+  injected = g_atomic_int_get (&wake_hook.injected);
+  _wake_hook_disarm ();
+
+  EXPECT_EQ (mls, nullptr);
+  EXPECT_EQ (injected, 0);
+
+  EXPECT_EQ (status, ML_ERROR_INVALID_PARAMETER);
+  EXPECT_EQ (handle, nullptr);
+}
+#endif /* __linux__ */
 
 /**
  * @brief Main function to run the test.
