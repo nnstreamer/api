@@ -32,6 +32,7 @@ _get_app_info (void)
   g_autofree gchar *app_id = NULL;
   g_autoptr (JsonBuilder) builder = NULL;
   g_autoptr (JsonGenerator) gen = NULL;
+  g_autoptr (JsonNode) root = NULL;
   int ret;
 
   ret = app_get_id (&app_id);
@@ -69,8 +70,10 @@ _get_app_info (void)
 
   json_builder_end_object (builder);
 
+  root = json_builder_get_root (builder);
+
   gen = json_generator_new ();
-  json_generator_set_root (gen, json_builder_get_root (builder));
+  json_generator_set_root (gen, root);
   json_generator_set_pretty (gen, TRUE);
 
   return json_generator_to_data (gen, NULL);
