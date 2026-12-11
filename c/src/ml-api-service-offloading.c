@@ -910,6 +910,7 @@ _ml_service_offloading_convert_to_option (JsonObject * object,
   ml_option_h tmp = NULL;
   int status = ML_ERROR_NONE;
   const gchar *key, *val;
+  gchar *dup;
   GList *list, *iter;
 
   if (!object || !option_h)
@@ -931,9 +932,11 @@ _ml_service_offloading_convert_to_option (JsonObject * object,
     }
 
     val = _ml_service_get_json_string_member (object, key);
+    dup = g_strdup (val);
 
-    status = ml_option_set (tmp, key, g_strdup (val), g_free);
+    status = ml_option_set (tmp, key, dup, g_free);
     if (status != ML_ERROR_NONE) {
+      g_free (dup);
       _ml_error_report ("Failed to set %s option: %s.", key, val);
       break;
     }

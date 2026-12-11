@@ -1026,6 +1026,67 @@ TEST_F (MLOffloadingService, registerModelRawInvalidPath_n)
 }
 
 /**
+ * @brief Write an offloading configuration with an extra member in the "offloading" object.
+ */
+static gchar *
+_write_offloading_config (const gchar *extra_member)
+{
+  g_autofree gchar *contents = g_strdup_printf (
+      "{ \"offloading\" : { %s \"node-type\" : \"receiver\", \"host\" : \"127.0.0.1\", "
+      "\"port\" : \"%u\", \"connect-type\" : \"TCP\", \"topic\" : \"offloading_option_test\" } }",
+      extra_member, get_available_port ());
+  gchar *path = g_build_filename (g_get_tmp_dir (), "ml_conf_tmp_XXXXXX.conf", NULL);
+  gint fd = g_mkstemp (path);
+
+  if (fd < 0) {
+    g_free (path);
+    return NULL;
+  }
+  g_close (fd, NULL);
+
+  if (!g_file_set_contents (path, contents, -1, NULL)) {
+    g_remove (path);
+    g_free (path);
+    return NULL;
+  }
+
+  return path;
+}
+
+/**
+ * @brief Offloading configuration with a valid extra option.
+ */
+TEST_F (MLOffloadingService, createOptionExtraMember)
+{
+  ml_service_h handle = NULL;
+  g_autofree gchar *config = _write_offloading_config ("\"extra-option\" : \"value\",");
+
+  ASSERT_NE (config, nullptr);
+
+  EXPECT_EQ (ml_service_new (config, &handle), ML_ERROR_NONE);
+  EXPECT_NE (handle, nullptr);
+  EXPECT_EQ (ml_service_destroy (handle), ML_ERROR_NONE);
+
+  EXPECT_EQ (g_remove (config), 0);
+}
+
+/**
+ * @brief Offloading configuration with an option that has an empty name.
+ */
+TEST_F (MLOffloadingService, createOptionEmptyKey_n)
+{
+  ml_service_h handle = NULL;
+  g_autofree gchar *config = _write_offloading_config ("\"\" : \"value\",");
+
+  ASSERT_NE (config, nullptr);
+
+  EXPECT_EQ (ml_service_new (config, &handle), ML_ERROR_INVALID_PARAMETER);
+  EXPECT_EQ (handle, nullptr);
+
+  EXPECT_EQ (g_remove (config), 0);
+}
+
+/**
  * @brief Main gtest
  */
 int
