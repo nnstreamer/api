@@ -224,6 +224,7 @@ typedef struct {
   ml_tensors_info_h info;
   void *user_data; /**< The user data to pass to the callback function */
   ml_handle_destroy_cb destroy; /**< The function to be called to release the allocated buffer */
+  gboolean owned; /**< TRUE if ML API allocates the buffers of this handle and releases them with it, so that ml_tensors_data_set_tensor_data() may reallocate them. FALSE if the buffers are borrowed from others (e.g., mapped memory of a GstBuffer). */
   GMutex lock; /**< Lock for thread safety */
   int nolock; /**< Set non-zero to avoid using m (giving up thread safety) */
 } ml_tensors_data_s;

@@ -173,8 +173,14 @@ _ml_tensors_info_create_from (const ml_tensors_info_h in,
   else
     status = ml_tensors_info_create (out);
 
-  if (status == ML_ERROR_NONE)
-    status = ml_tensors_info_clone (*out, in);
+  if (status != ML_ERROR_NONE)
+    return status;
+
+  status = ml_tensors_info_clone (*out, in);
+  if (status != ML_ERROR_NONE) {
+    ml_tensors_info_destroy (*out);
+    *out = NULL;
+  }
 
   return status;
 }
@@ -815,6 +821,7 @@ _ml_tensors_data_clone_no_alloc (const ml_tensors_data_s * data_src,
 {
   int status;
   ml_tensors_data_s *_data;
+  guint i;
 
   check_feature_state (ML_FEATURE);
 
@@ -837,6 +844,13 @@ _ml_tensors_data_clone_no_alloc (const ml_tensors_data_s * data_src,
   _data->num_tensors = data_src->num_tensors;
   memcpy (_data->tensors, data_src->tensors,
       sizeof (GstTensorMemory) * data_src->num_tensors);
+
+  /* The new handle owns the buffers set later, not the ones shared with data_src. */
+  _data->owned = TRUE;
+  for (i = 0; i < _data->num_tensors; i++) {
+    if (_data->tensors[i].data)
+      _data->owned = FALSE;
+  }
 
   *data = _data;
   G_UNLOCK_UNLESS_NOLOCK (*_data);
@@ -993,6 +1007,8 @@ ml_tensors_data_create (const ml_tensors_info_h info, ml_tensors_data_h * data)
         status);
   }
 
+  _data->owned = TRUE;
+
   _info = (ml_tensors_info_s *) info;
   if (_info->info.format == _NNS_TENSOR_FORMAT_STATIC) {
     for (i = 0; i < _data->num_tensors; i++) {
@@ -1100,6 +1116,14 @@ ml_tensors_data_set_tensor_data (ml_tensors_data_h data, unsigned int index,
   if (_info && _info->info.format != _NNS_TENSOR_FORMAT_STATIC) {
     if (!_data->tensors[index].data ||
         _data->tensors[index].size != data_size) {
+      if (!_data->owned || _data->destroy) {
+        _ml_error_report
+            ("The parameter, data, does not own the buffer of tensors[index: %u]; thus, the buffer cannot be (re)allocated for %zu bytes.",
+            index, data_size);
+        status = ML_ERROR_INVALID_PARAMETER;
+        goto report;
+      }
+
       _ml_logw
           ("Memory allocation was not performed in ml_tensor_data_create() when tensor format is flexible.");
 
@@ -1381,14 +1405,14 @@ static const char *strerrors[] = {
 const char *
 ml_strerror (int errnum)
 {
-  int size = sizeof (strerrors) / sizeof (strerrors[0]);
+  unsigned int size = sizeof (strerrors) / sizeof (strerrors[0]);
+  unsigned int idx;
 
-  if (errnum < 0)
-    errnum = errnum * -1;
+  idx = (errnum < 0) ? 0U - (unsigned int) errnum : (unsigned int) errnum;
 
-  if (errnum == 0 || errnum >= size)
+  if (idx == 0 || idx >= size)
     return NULL;
-  return strerrors[errnum];
+  return strerrors[idx];
 }
 
 /**
