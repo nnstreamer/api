@@ -40,28 +40,24 @@ typedef struct
   feature_state_t feature_state[ML_FEATURE_MAX];
 } feature_info_s;
 
-static feature_info_s *feature_info = NULL;
+static feature_info_s feature_info;
 
 /**
  * @brief Internal function to initialize feature state.
+ * @note The mutex is statically allocated, so it does not need g_mutex_init ().
  */
-static int
+static void
 ml_tizen_initialize_feature_state (void)
 {
+  static gsize initialized = 0;
   int i;
 
-  if (feature_info == NULL) {
-    feature_info = g_try_new0 (feature_info_s, 1);
-    if (feature_info == NULL) {
-      _ml_loge ("Failed to allocate memory for feature_info");
-      return ML_ERROR_OUT_OF_MEMORY;
-    }
-
-    g_mutex_init (&feature_info->mutex);
+  if (g_once_init_enter (&initialized)) {
     for (i = 0; i < ML_FEATURE_MAX; i++)
-      feature_info->feature_state[i] = NOT_CHECKED_YET;
+      feature_info.feature_state[i] = NOT_CHECKED_YET;
+
+    g_once_init_leave (&initialized, 1);
   }
-  return ML_ERROR_NONE;
 }
 
 /**
@@ -70,21 +66,17 @@ ml_tizen_initialize_feature_state (void)
 int
 _ml_tizen_set_feature_state (ml_feature_e ml_feature, int state)
 {
-  int status;
+  ml_tizen_initialize_feature_state ();
 
-  status = ml_tizen_initialize_feature_state ();
-  if (status != ML_ERROR_NONE)
-    return status;
-
-  g_mutex_lock (&feature_info->mutex);
+  g_mutex_lock (&feature_info.mutex);
 
   /**
    * Update feature status
    * -1: Not checked yet, 0: Not supported, 1: Supported
    */
-  feature_info->feature_state[ml_feature] = state;
+  feature_info.feature_state[ml_feature] = state;
 
-  g_mutex_unlock (&feature_info->mutex);
+  g_mutex_unlock (&feature_info.mutex);
   return ML_ERROR_NONE;
 }
 
@@ -106,13 +98,11 @@ _ml_tizen_get_feature_enabled (ml_feature_e ml_feature)
   int ret;
   int feature_enabled;
 
-  ret = ml_tizen_initialize_feature_state ();
-  if (ret != ML_ERROR_NONE)
-    return ret;
+  ml_tizen_initialize_feature_state ();
 
-  g_mutex_lock (&feature_info->mutex);
-  feature_enabled = feature_info->feature_state[ml_feature];
-  g_mutex_unlock (&feature_info->mutex);
+  g_mutex_lock (&feature_info.mutex);
+  feature_enabled = feature_info.feature_state[ml_feature];
+  g_mutex_unlock (&feature_info.mutex);
 
   if (NOT_SUPPORTED == feature_enabled) {
     _ml_loge
