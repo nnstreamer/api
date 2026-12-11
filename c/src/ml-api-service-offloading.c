@@ -353,6 +353,7 @@ _mlrs_process_service_offloading (nns_edge_data_h data_h, void *user_data)
   g_autofree gchar *service_str = NULL;
   g_autofree gchar *service_key = NULL;
   g_autofree gchar *dir_path = NULL;
+  g_autofree gchar *str_data = NULL;
   ml_service_offloading_type_e service_type;
   int ret = NNS_EDGE_ERROR_NONE;
   ml_service_s *mls = (ml_service_s *) user_data;
@@ -374,6 +375,13 @@ _mlrs_process_service_offloading (nns_edge_data_h data_h, void *user_data)
   }
   service_type = _mlrs_get_service_type (service_str);
 
+  if (service_type == ML_SERVICE_OFFLOADING_TYPE_MODEL_URI ||
+      service_type == ML_SERVICE_OFFLOADING_TYPE_PIPELINE_URI ||
+      service_type == ML_SERVICE_OFFLOADING_TYPE_PIPELINE_RAW) {
+    /* The sender does not have to terminate a string payload with NUL. */
+    str_data = g_strndup ((const gchar *) data, data_len);
+  }
+
   ret = nns_edge_data_get_info (data_h, "service-key", &service_key);
   if (NNS_EDGE_ERROR_NONE != ret) {
     _ml_error_report_return (ret,
@@ -384,7 +392,7 @@ _mlrs_process_service_offloading (nns_edge_data_h data_h, void *user_data)
 
   if (offloading_s->offloading_mode == ML_SERVICE_OFFLOADING_MODE_TRAINING) {
     ret = _ml_service_training_offloading_process_received_data (mls, data_h,
-        dir_path, data, service_type);
+        dir_path, str_data ? str_data : data, service_type);
     if (NNS_EDGE_ERROR_NONE != ret) {
       _ml_error_report_return (ret,
           "Failed to process received data on training offloading.");
@@ -398,7 +406,8 @@ _mlrs_process_service_offloading (nns_edge_data_h data_h, void *user_data)
 
       if (!_mlrs_model_register (service_key, data_h, data, data_len, dir_path)) {
         _ml_error_report_return (NNS_EDGE_ERROR_UNKNOWN,
-            "Failed to register model downloaded from: %s.", (gchar *) data);
+            "Failed to register the received model, service key is '%s'.",
+            service_key);
       }
     }
   }
@@ -415,10 +424,10 @@ _mlrs_process_service_offloading (nns_edge_data_h data_h, void *user_data)
 
       array = g_byte_array_new ();
 
-      if (!_mlrs_get_data_from_uri ((gchar *) data, array)) {
+      if (!_mlrs_get_data_from_uri (str_data, array)) {
         g_byte_array_free (array, TRUE);
         _ml_error_report_return (NNS_EDGE_ERROR_IO,
-            "Failed to get data from uri: %s.", (gchar *) data);
+            "Failed to get data from uri: %s.", str_data);
       }
 
       if (_mlrs_model_register (service_key, data_h, array->data, array->len,
@@ -426,7 +435,7 @@ _mlrs_process_service_offloading (nns_edge_data_h data_h, void *user_data)
         event_type = ML_SERVICE_EVENT_MODEL_REGISTERED;
       } else {
         _ml_error_report ("Failed to register model downloaded from: %s.",
-            (gchar *) data);
+            str_data);
         ret = NNS_EDGE_ERROR_UNKNOWN;
       }
       g_byte_array_free (array, TRUE);
@@ -442,8 +451,9 @@ _mlrs_process_service_offloading (nns_edge_data_h data_h, void *user_data)
       if (_mlrs_model_register (service_key, data_h, data, data_len, dir_path)) {
         event_type = ML_SERVICE_EVENT_MODEL_REGISTERED;
       } else {
-        _ml_error_report ("Failed to register model downloaded from: %s.",
-            (gchar *) data);
+        _ml_error_report
+            ("Failed to register the received model, service key is '%s'.",
+            service_key);
         ret = NNS_EDGE_ERROR_UNKNOWN;
       }
       break;
@@ -452,12 +462,12 @@ _mlrs_process_service_offloading (nns_edge_data_h data_h, void *user_data)
     {
       GByteArray *array = g_byte_array_new ();
 
-      ret = _mlrs_get_data_from_uri ((gchar *) data, array);
-      if (!ret) {
+      if (!_mlrs_get_data_from_uri (str_data, array)) {
         g_byte_array_free (array, TRUE);
-        _ml_error_report_return (ret,
-            "Failed to get data from uri: %s.", (gchar *) data);
+        _ml_error_report_return (NNS_EDGE_ERROR_IO,
+            "Failed to get data from uri: %s.", str_data);
       }
+      g_byte_array_append (array, (const guint8 *) "", 1);
       ret = ml_service_pipeline_set (service_key, (gchar *) array->data);
       if (ML_ERROR_NONE == ret) {
         event_type = ML_SERVICE_EVENT_PIPELINE_REGISTERED;
@@ -466,7 +476,7 @@ _mlrs_process_service_offloading (nns_edge_data_h data_h, void *user_data)
       break;
     }
     case ML_SERVICE_OFFLOADING_TYPE_PIPELINE_RAW:
-      ret = ml_service_pipeline_set (service_key, (gchar *) data);
+      ret = ml_service_pipeline_set (service_key, str_data);
       if (ML_ERROR_NONE == ret) {
         event_type = ML_SERVICE_EVENT_PIPELINE_REGISTERED;
       }
@@ -900,6 +910,7 @@ _ml_service_offloading_convert_to_option (JsonObject * object,
   ml_option_h tmp = NULL;
   int status = ML_ERROR_NONE;
   const gchar *key, *val;
+  gchar *dup;
   GList *list, *iter;
 
   if (!object || !option_h)
@@ -921,9 +932,11 @@ _ml_service_offloading_convert_to_option (JsonObject * object,
     }
 
     val = _ml_service_get_json_string_member (object, key);
+    dup = g_strdup (val);
 
-    status = ml_option_set (tmp, key, g_strdup (val), g_free);
+    status = ml_option_set (tmp, key, dup, g_free);
     if (status != ML_ERROR_NONE) {
+      g_free (dup);
       _ml_error_report ("Failed to set %s option: %s.", key, val);
       break;
     }
