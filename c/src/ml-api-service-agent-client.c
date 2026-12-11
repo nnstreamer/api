@@ -382,6 +382,11 @@ ml_service_pipeline_get_state (ml_service_h handle, ml_pipeline_state_e * state)
         "The parameter, 'handle' (ml_service_h), is invalid. It should be a valid ml_service_h instance.");
   }
 
+  if (mls->type != ML_SERVICE_TYPE_SERVER_PIPELINE) {
+    _ml_error_report_return (ML_ERROR_INVALID_PARAMETER,
+        "The parameter, 'handle' (ml_service_h), is not a pipeline service handle. It should be created by ml_service_pipeline_launch().");
+  }
+
   server = (_ml_service_server_s *) mls->priv;
   ret = ml_agent_pipeline_get_state (server->id, &_state);
   if (ret < 0) {

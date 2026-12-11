@@ -810,6 +810,11 @@ ml_service_query_request (ml_service_h handle, const ml_tensors_data_h input,
         "The parameter, 'handle' (ml_service_h), is invalid. It should be a valid ml_service_h instance.");
   }
 
+  if (mls->type != ML_SERVICE_TYPE_CLIENT_QUERY) {
+    _ml_error_report_return (ML_ERROR_INVALID_PARAMETER,
+        "The parameter, 'handle' (ml_service_h), is not a query client handle. It should be created by ml_service_query_create().");
+  }
+
   if (!input) {
     _ml_error_report_return (ML_ERROR_INVALID_PARAMETER,
         "The parameter, 'input' (ml_tensors_data_h), is NULL. It should be a valid ml_tensors_data_h.");

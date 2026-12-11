@@ -1393,6 +1393,42 @@ TEST_REQUIRE_TFLITE (MLServiceExtension, requestInvalidParam02_n)
 }
 
 /**
+ * @brief Testcase with an extension handle given to the query and pipeline service functions.
+ */
+TEST_REQUIRE_TFLITE (MLServiceExtension, queryAndPipelineStateInvalidHandle_n)
+{
+  ml_service_h handle;
+  ml_tensors_info_h info;
+  ml_tensors_data_h input, output = NULL;
+  ml_pipeline_state_e state = ML_PIPELINE_STATE_PLAYING;
+  int status;
+
+  g_autofree gchar *config = get_config_path ("config_single_add.conf");
+
+  status = ml_service_new (config, &handle);
+  ASSERT_EQ (status, ML_ERROR_NONE);
+
+  status = ml_service_get_input_information (handle, NULL, &info);
+  EXPECT_EQ (status, ML_ERROR_NONE);
+
+  ml_tensors_data_create (info, &input);
+
+  status = ml_service_query_request (handle, input, &output);
+  EXPECT_EQ (status, ML_ERROR_INVALID_PARAMETER);
+  EXPECT_TRUE (output == NULL);
+
+  status = ml_service_pipeline_get_state (handle, &state);
+  EXPECT_EQ (status, ML_ERROR_INVALID_PARAMETER);
+  EXPECT_EQ (state, ML_PIPELINE_STATE_UNKNOWN);
+
+  status = ml_service_destroy (handle);
+  EXPECT_EQ (status, ML_ERROR_NONE);
+
+  ml_tensors_info_destroy (info);
+  ml_tensors_data_destroy (input);
+}
+
+/**
  * @brief Testcase with invalid param.
  */
 TEST_REQUIRE_TFLITE (MLServiceExtension, requestInvalidParam03_n)
