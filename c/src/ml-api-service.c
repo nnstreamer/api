@@ -686,6 +686,8 @@ ml_service_get_information (ml_service_h handle, const char *name, char **value)
 
   g_mutex_lock (&mls->lock);
   status = ml_option_get (mls->information, name, (void **) (&val));
+  if (status == ML_ERROR_NONE)
+    *value = g_strdup (val);
   g_mutex_unlock (&mls->lock);
 
   if (status != ML_ERROR_NONE) {
@@ -693,7 +695,6 @@ ml_service_get_information (ml_service_h handle, const char *name, char **value)
         "The ml-service handle does not include the information '%s'.", name);
   }
 
-  *value = g_strdup (val);
   return ML_ERROR_NONE;
 }
 
@@ -808,6 +809,11 @@ ml_service_query_request (ml_service_h handle, const ml_tensors_data_h input,
   if (!_ml_service_handle_is_valid (mls)) {
     _ml_error_report_return (ML_ERROR_INVALID_PARAMETER,
         "The parameter, 'handle' (ml_service_h), is invalid. It should be a valid ml_service_h instance.");
+  }
+
+  if (mls->type != ML_SERVICE_TYPE_CLIENT_QUERY) {
+    _ml_error_report_return (ML_ERROR_INVALID_PARAMETER,
+        "The parameter, 'handle' (ml_service_h), is not a query client handle. It should be created by ml_service_query_create().");
   }
 
   if (!input) {

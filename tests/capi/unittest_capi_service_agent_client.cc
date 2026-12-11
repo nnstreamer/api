@@ -453,6 +453,46 @@ TEST_F (MLServiceAgentTest, get_pipeline_state_00_n)
 }
 
 /**
+ * @brief Test ml_service_pipeline_get_state with a handle which is not a pipeline service.
+ */
+TEST_F (MLServiceAgentTest, get_pipeline_state_01_n)
+{
+  int status;
+  ml_service_h h = NULL;
+  ml_pipeline_state_e state;
+  const ml_service_type_e types[] = { ML_SERVICE_TYPE_CLIENT_QUERY,
+    ML_SERVICE_TYPE_OFFLOADING, ML_SERVICE_TYPE_EXTENSION };
+
+  status = ml_service_pipeline_set ("key", "videotestsrc ! fakesink");
+  EXPECT_EQ (ML_ERROR_NONE, status);
+
+  status = ml_service_pipeline_launch ("key", &h);
+  ASSERT_EQ (ML_ERROR_NONE, status);
+
+  status = ml_service_pipeline_get_state (h, &state);
+  EXPECT_EQ (ML_ERROR_NONE, status);
+  EXPECT_EQ (ML_PIPELINE_STATE_PAUSED, state);
+
+  /* The private data still holds the id of a live pipeline, so only the type check can refuse it. */
+  ml_service_s *mls = (ml_service_s *) h;
+  for (guint i = 0; i < G_N_ELEMENTS (types); i++) {
+    mls->type = types[i];
+    state = ML_PIPELINE_STATE_PLAYING;
+
+    status = ml_service_pipeline_get_state (h, &state);
+    EXPECT_EQ (ML_ERROR_INVALID_PARAMETER, status);
+    EXPECT_EQ (ML_PIPELINE_STATE_UNKNOWN, state);
+  }
+
+  mls->type = ML_SERVICE_TYPE_SERVER_PIPELINE;
+  status = ml_service_destroy (h);
+  EXPECT_EQ (ML_ERROR_NONE, status);
+
+  status = ml_service_pipeline_delete ("key");
+  EXPECT_EQ (ML_ERROR_NONE, status);
+}
+
+/**
  * @brief Test ml_service_destroy with invalid param.
  */
 TEST_F (MLServiceAgentTest, destroy_00_n)
@@ -524,6 +564,101 @@ TEST_F (MLServiceAgentTest, explicit_invalid_handle_00_n)
   EXPECT_EQ (ML_ERROR_INVALID_PARAMETER, status);
 
   server->id = _id;
+  status = ml_service_destroy (h);
+  EXPECT_EQ (ML_ERROR_NONE, status);
+
+  status = ml_service_pipeline_delete ("key");
+  EXPECT_EQ (ML_ERROR_NONE, status);
+}
+
+/**
+ * @brief Data shared with the thread that replaces the information.
+ */
+typedef struct {
+  ml_service_h handle;
+  const gchar *values[2];
+  gint stop; /**< Accessed atomically. */
+  gint num_set; /**< Accessed atomically. */
+  gint num_failed; /**< Accessed atomically. */
+} info_race_data_s;
+
+/**
+ * @brief Thread to replace the information while the test reads it.
+ */
+static gpointer
+_info_race_set_thread (gpointer user_data)
+{
+  info_race_data_s *data = (info_race_data_s *) user_data;
+  guint i = 0;
+
+  while (!g_atomic_int_get (&data->stop)) {
+    if (ml_service_set_information (data->handle, "race-key", data->values[i++ % 2]) == ML_ERROR_NONE)
+      g_atomic_int_inc (&data->num_set);
+    else
+      g_atomic_int_inc (&data->num_failed);
+  }
+
+  return NULL;
+}
+
+/**
+ * @brief Test ml_service_get_information while another thread replaces the same information.
+ */
+TEST_F (MLServiceAgentTest, information_get_set_race)
+{
+  int status;
+  ml_service_h h = NULL;
+  info_race_data_s data = { 0 };
+  gchar value_a[64], value_b[64];
+  GThread *thread;
+  gint64 deadline;
+  guint i, num_get = 0U, num_invalid = 0U;
+
+  memset (value_a, 'a', sizeof (value_a) - 1);
+  value_a[sizeof (value_a) - 1] = '\0';
+  memset (value_b, 'b', sizeof (value_b) - 1);
+  value_b[sizeof (value_b) - 1] = '\0';
+
+  status = ml_service_pipeline_set ("key", "videotestsrc ! fakesink");
+  EXPECT_EQ (ML_ERROR_NONE, status);
+
+  status = ml_service_pipeline_launch ("key", &h);
+  ASSERT_EQ (ML_ERROR_NONE, status);
+
+  status = ml_service_set_information (h, "race-key", value_a);
+  EXPECT_EQ (ML_ERROR_NONE, status);
+
+  data.handle = h;
+  data.values[0] = value_b;
+  data.values[1] = value_a;
+  thread = g_thread_new ("info-race", _info_race_set_thread, &data);
+
+  /* Start reading once the information is being replaced. */
+  deadline = g_get_monotonic_time () + 10 * G_TIME_SPAN_SECOND;
+  while (g_atomic_int_get (&data.num_set) == 0 && g_get_monotonic_time () < deadline)
+    g_thread_yield ();
+
+  /* The string read back must always be one of the values set, never a freed one. */
+  deadline = g_get_monotonic_time () + 2 * G_TIME_SPAN_SECOND;
+  for (i = 0; i < 200000U && g_get_monotonic_time () < deadline; i++) {
+    gchar *value = NULL;
+
+    status = ml_service_get_information (h, "race-key", &value);
+    num_get++;
+    if (status != ML_ERROR_NONE || value == NULL
+        || (g_strcmp0 (value, value_a) != 0 && g_strcmp0 (value, value_b) != 0))
+      num_invalid++;
+    g_free (value);
+  }
+
+  g_atomic_int_set (&data.stop, 1);
+  g_thread_join (thread);
+
+  EXPECT_GT (num_get, 0U);
+  EXPECT_EQ (0U, num_invalid);
+  EXPECT_GT (g_atomic_int_get (&data.num_set), 1);
+  EXPECT_EQ (0, g_atomic_int_get (&data.num_failed));
+
   status = ml_service_destroy (h);
   EXPECT_EQ (ML_ERROR_NONE, status);
 
@@ -787,12 +922,61 @@ TEST_F (MLServiceAgentTest, query_request_00_n)
   /* testcase for invalid param */
   status = ml_service_query_request (NULL, in_data, &out_data);
   EXPECT_EQ (ML_ERROR_INVALID_PARAMETER, status);
+
+  /* Pass the type check so that the input and output checks are reached. */
+  ((ml_service_s *) handle)->type = ML_SERVICE_TYPE_CLIENT_QUERY;
   status = ml_service_query_request (handle, NULL, &out_data);
   EXPECT_EQ (ML_ERROR_INVALID_PARAMETER, status);
   status = ml_service_query_request (handle, in_data, NULL);
   EXPECT_EQ (ML_ERROR_INVALID_PARAMETER, status);
+  ((ml_service_s *) handle)->type = ML_SERVICE_TYPE_SERVER_PIPELINE;
 
   ml_service_destroy (handle);
+  ml_service_pipeline_delete ("key");
+  ml_tensors_data_destroy (in_data);
+  ml_tensors_info_destroy (in_info);
+}
+
+/**
+ * @brief Test ml_service_query_request with a handle which is not a query client.
+ */
+TEST_F (MLServiceAgentTest, query_request_01_n)
+{
+  int status;
+  ml_service_h handle = NULL;
+  ml_tensor_dimension in_dim = { 2, 2, 2, 1 };
+  ml_tensors_info_h in_info;
+  ml_tensors_data_h in_data, out_data;
+  const ml_service_type_e types[] = { ML_SERVICE_TYPE_SERVER_PIPELINE,
+    ML_SERVICE_TYPE_OFFLOADING, ML_SERVICE_TYPE_EXTENSION };
+
+  status = ml_service_pipeline_set ("key", "videotestsrc ! fakesink");
+  EXPECT_EQ (ML_ERROR_NONE, status);
+
+  status = ml_service_pipeline_launch ("key", &handle);
+  ASSERT_EQ (ML_ERROR_NONE, status);
+
+  ml_tensors_info_create (&in_info);
+  ml_tensors_info_set_count (in_info, 1);
+  ml_tensors_info_set_tensor_type (in_info, 0, ML_TENSOR_TYPE_UINT8);
+  ml_tensors_info_set_tensor_dimension (in_info, 0, in_dim);
+  ml_tensors_data_create (in_info, &in_data);
+
+  /* Input and output are valid, so the handle type is the only invalid parameter. */
+  ml_service_s *mls = (ml_service_s *) handle;
+  for (guint i = 0; i < G_N_ELEMENTS (types); i++) {
+    mls->type = types[i];
+    out_data = NULL;
+
+    status = ml_service_query_request (handle, in_data, &out_data);
+    EXPECT_EQ (ML_ERROR_INVALID_PARAMETER, status);
+    EXPECT_TRUE (out_data == NULL);
+  }
+
+  mls->type = ML_SERVICE_TYPE_SERVER_PIPELINE;
+  status = ml_service_destroy (handle);
+  EXPECT_EQ (ML_ERROR_NONE, status);
+
   ml_service_pipeline_delete ("key");
   ml_tensors_data_destroy (in_data);
   ml_tensors_info_destroy (in_info);

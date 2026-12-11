@@ -370,7 +370,7 @@ int ml_service_pipeline_launch (const char *name, ml_service_h *handle);
 /**
  * @brief Gets the state of given handle's pipeline.
  * @since_tizen 7.0
- * @param[in] handle The service handle.
+ * @param[in] handle The service handle created by ml_service_pipeline_launch().
  * @param[out] state The pipeline state.
  * @return @c 0 on Success. Otherwise a negative error value.
  * @retval #ML_ERROR_NONE Successful.

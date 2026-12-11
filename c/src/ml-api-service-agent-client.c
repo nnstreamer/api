@@ -32,6 +32,7 @@ _get_app_info (void)
   g_autofree gchar *app_id = NULL;
   g_autoptr (JsonBuilder) builder = NULL;
   g_autoptr (JsonGenerator) gen = NULL;
+  g_autoptr (JsonNode) root = NULL;
   int ret;
 
   ret = app_get_id (&app_id);
@@ -69,8 +70,10 @@ _get_app_info (void)
 
   json_builder_end_object (builder);
 
+  root = json_builder_get_root (builder);
+
   gen = json_generator_new ();
-  json_generator_set_root (gen, json_builder_get_root (builder));
+  json_generator_set_root (gen, root);
   json_generator_set_pretty (gen, TRUE);
 
   return json_generator_to_data (gen, NULL);
@@ -87,7 +90,6 @@ _build_ml_info_from_json_cstr (const gchar * jcstring, void **handle)
 {
   g_autoptr (GError) err = NULL;
   g_autoptr (JsonParser) parser = NULL;
-  g_autoptr (GList) members = NULL;
   ml_information_list_h _info_list = NULL;
   ml_information_h _info = NULL;
   JsonNode *rnode = NULL;
@@ -147,6 +149,8 @@ _build_ml_info_from_json_cstr (const gchar * jcstring, void **handle)
   }
 
   for (i = 0; i < n; i++) {
+    g_autoptr (GList) members = NULL;
+
     if (array) {
       jobj = json_array_get_object_element (array, i);
       ret = _ml_information_create (&_info);
@@ -380,6 +384,11 @@ ml_service_pipeline_get_state (ml_service_h handle, ml_pipeline_state_e * state)
   if (!_ml_service_handle_is_valid (mls)) {
     _ml_error_report_return (ML_ERROR_INVALID_PARAMETER,
         "The parameter, 'handle' (ml_service_h), is invalid. It should be a valid ml_service_h instance.");
+  }
+
+  if (mls->type != ML_SERVICE_TYPE_SERVER_PIPELINE) {
+    _ml_error_report_return (ML_ERROR_INVALID_PARAMETER,
+        "The parameter, 'handle' (ml_service_h), is not a pipeline service handle. It should be created by ml_service_pipeline_launch().");
   }
 
   server = (_ml_service_server_s *) mls->priv;
