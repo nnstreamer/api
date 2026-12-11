@@ -489,13 +489,16 @@ nnstreamer_native_initialize (JNIEnv * env, jobject context)
 #if defined(ENABLE_ML_AGENT)
     {
       gchar *mlops_db_path = g_build_filename (g_files_dir, "mlops-db", NULL);
+      int ret;
 
       g_mkdir (mlops_db_path, 0777);
-      if (ml_agent_initialize (mlops_db_path) < 0) {
+      ret = ml_agent_initialize (mlops_db_path);
+      g_free (mlops_db_path);
+
+      if (ret < 0) {
         _ml_loge ("Failed to initialize mlops-agent.");
         goto done;
       }
-      g_free (mlops_db_path);
     }
 #endif
 #endif /* __ANDROID__ */
