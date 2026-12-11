@@ -389,6 +389,7 @@ int ml_tensors_data_get_tensor_data (ml_tensors_data_h data, unsigned int index,
 /**
  * @brief Copies a tensor data to given handle.
  * @since_tizen 5.5
+ * @remarks If the tensor is not static (e.g., a flexible tensor) and @a data_size differs from its current size, the buffer of the tensor is reallocated only when @a data owns it, as a handle created by ml_tensors_data_create() does. A handle given to a callback (e.g., the output of a custom-easy filter) does not own its buffers, nor does the output of ml_single_invoke() if the neural network framework allocates its buffers; for such a handle, #ML_ERROR_INVALID_PARAMETER is returned for a different size.
  * @param[in] data The handle of tensors data.
  * @param[in] index The index of the tensor.
  * @param[in] raw_data Raw tensor data to be copied.
