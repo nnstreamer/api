@@ -686,6 +686,8 @@ ml_service_get_information (ml_service_h handle, const char *name, char **value)
 
   g_mutex_lock (&mls->lock);
   status = ml_option_get (mls->information, name, (void **) (&val));
+  if (status == ML_ERROR_NONE)
+    *value = g_strdup (val);
   g_mutex_unlock (&mls->lock);
 
   if (status != ML_ERROR_NONE) {
@@ -693,7 +695,6 @@ ml_service_get_information (ml_service_h handle, const char *name, char **value)
         "The ml-service handle does not include the information '%s'.", name);
   }
 
-  *value = g_strdup (val);
   return ML_ERROR_NONE;
 }
 

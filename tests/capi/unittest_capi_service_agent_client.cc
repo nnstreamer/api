@@ -572,6 +572,101 @@ TEST_F (MLServiceAgentTest, explicit_invalid_handle_00_n)
 }
 
 /**
+ * @brief Data shared with the thread that replaces the information.
+ */
+typedef struct {
+  ml_service_h handle;
+  const gchar *values[2];
+  gint stop; /**< Accessed atomically. */
+  gint num_set; /**< Accessed atomically. */
+  gint num_failed; /**< Accessed atomically. */
+} info_race_data_s;
+
+/**
+ * @brief Thread to replace the information while the test reads it.
+ */
+static gpointer
+_info_race_set_thread (gpointer user_data)
+{
+  info_race_data_s *data = (info_race_data_s *) user_data;
+  guint i = 0;
+
+  while (!g_atomic_int_get (&data->stop)) {
+    if (ml_service_set_information (data->handle, "race-key", data->values[i++ % 2]) == ML_ERROR_NONE)
+      g_atomic_int_inc (&data->num_set);
+    else
+      g_atomic_int_inc (&data->num_failed);
+  }
+
+  return NULL;
+}
+
+/**
+ * @brief Test ml_service_get_information while another thread replaces the same information.
+ */
+TEST_F (MLServiceAgentTest, information_get_set_race)
+{
+  int status;
+  ml_service_h h = NULL;
+  info_race_data_s data = { 0 };
+  gchar value_a[64], value_b[64];
+  GThread *thread;
+  gint64 deadline;
+  guint i, num_get = 0U, num_invalid = 0U;
+
+  memset (value_a, 'a', sizeof (value_a) - 1);
+  value_a[sizeof (value_a) - 1] = '\0';
+  memset (value_b, 'b', sizeof (value_b) - 1);
+  value_b[sizeof (value_b) - 1] = '\0';
+
+  status = ml_service_pipeline_set ("key", "videotestsrc ! fakesink");
+  EXPECT_EQ (ML_ERROR_NONE, status);
+
+  status = ml_service_pipeline_launch ("key", &h);
+  ASSERT_EQ (ML_ERROR_NONE, status);
+
+  status = ml_service_set_information (h, "race-key", value_a);
+  EXPECT_EQ (ML_ERROR_NONE, status);
+
+  data.handle = h;
+  data.values[0] = value_b;
+  data.values[1] = value_a;
+  thread = g_thread_new ("info-race", _info_race_set_thread, &data);
+
+  /* Start reading once the information is being replaced. */
+  deadline = g_get_monotonic_time () + 10 * G_TIME_SPAN_SECOND;
+  while (g_atomic_int_get (&data.num_set) == 0 && g_get_monotonic_time () < deadline)
+    g_thread_yield ();
+
+  /* The string read back must always be one of the values set, never a freed one. */
+  deadline = g_get_monotonic_time () + 2 * G_TIME_SPAN_SECOND;
+  for (i = 0; i < 200000U && g_get_monotonic_time () < deadline; i++) {
+    gchar *value = NULL;
+
+    status = ml_service_get_information (h, "race-key", &value);
+    num_get++;
+    if (status != ML_ERROR_NONE || value == NULL
+        || (g_strcmp0 (value, value_a) != 0 && g_strcmp0 (value, value_b) != 0))
+      num_invalid++;
+    g_free (value);
+  }
+
+  g_atomic_int_set (&data.stop, 1);
+  g_thread_join (thread);
+
+  EXPECT_GT (num_get, 0U);
+  EXPECT_EQ (0U, num_invalid);
+  EXPECT_GT (g_atomic_int_get (&data.num_set), 1);
+  EXPECT_EQ (0, g_atomic_int_get (&data.num_failed));
+
+  status = ml_service_destroy (h);
+  EXPECT_EQ (ML_ERROR_NONE, status);
+
+  status = ml_service_pipeline_delete ("key");
+  EXPECT_EQ (ML_ERROR_NONE, status);
+}
+
+/**
  * @brief use case of using service api
  */
 TEST_F (MLServiceAgentTest, query_client)
