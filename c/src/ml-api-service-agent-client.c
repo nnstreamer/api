@@ -87,7 +87,6 @@ _build_ml_info_from_json_cstr (const gchar * jcstring, void **handle)
 {
   g_autoptr (GError) err = NULL;
   g_autoptr (JsonParser) parser = NULL;
-  g_autoptr (GList) members = NULL;
   ml_information_list_h _info_list = NULL;
   ml_information_h _info = NULL;
   JsonNode *rnode = NULL;
@@ -147,6 +146,8 @@ _build_ml_info_from_json_cstr (const gchar * jcstring, void **handle)
   }
 
   for (i = 0; i < n; i++) {
+    g_autoptr (GList) members = NULL;
+
     if (array) {
       jobj = json_array_get_object_element (array, i);
       ret = _ml_information_create (&_info);
